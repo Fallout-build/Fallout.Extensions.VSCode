@@ -41,7 +41,7 @@ export const SUPPORTED_SCHEMA_VERSION = 1;
 
 /**
  * Versioning contract: the extension's major.minor track the Fallout framework
- * release line (e.g. 10.4.x against Fallout 10.4); the patch moves independently.
+ * release line (e.g. 10.5.x against Fallout 10.5); the patch moves independently.
  * The schema `version` is the hard gate, the major.minor comparison a drift warning.
  * Returns the warning to show, or undefined when the graph lines up.
  */
