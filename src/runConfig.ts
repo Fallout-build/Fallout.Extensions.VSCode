@@ -121,17 +121,28 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
 
   // An empty value clears the parameter instead of passing "--name ".
   function setOrClear(name, value) {
+    value = value.trim();
     send(value === '' ? { type: 'removeParameter', name } : { type: 'setParameter', name, value });
+  }
+
+  // Fills a drop-down. A stored value the build no longer lists stays visible, marked unsupported,
+  // because it is still passed to the build until the user changes it.
+  function fillSelect(sel, values, current) {
+    sel.innerHTML = '';
+    const all = ['', ...values];
+    if (current !== '' && !values.includes(current)) { all.push(current); }
+    for (const v of all) {
+      const o = document.createElement('option'); o.value = v;
+      o.textContent = v === '' ? '(default)' : values.includes(v) || v === '' ? v : v + ' (unsupported)';
+      sel.append(o);
+    }
+    sel.value = current;
   }
 
   function valueControl(decl, current) {
     if (decl.values && decl.values.length > 0) {
       const sel = document.createElement('select');
-      for (const v of ['', ...decl.values]) {
-        const o = document.createElement('option'); o.value = v; o.textContent = v === '' ? '(default)' : v;
-        sel.append(o);
-      }
-      sel.value = current;
+      fillSelect(sel, decl.values, current);
       sel.addEventListener('change', () => setOrClear(decl.name, sel.value));
       return sel;
     }
@@ -152,12 +163,7 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
     el('verbosityBlock').hidden = !hasVerbosity;
     if (hasVerbosity) {
       const sel = el('verbosity');
-      sel.innerHTML = '';
-      for (const v of ['', ...declared.verbosityLevels]) {
-        const o = document.createElement('option'); o.value = v; o.textContent = v === '' ? '(default)' : v;
-        sel.append(o);
-      }
-      sel.value = stored.get(VERBOSITY) ?? '';
+      fillSelect(sel, declared.verbosityLevels, stored.get(VERBOSITY) ?? '');
       sel.onchange = () => setOrClear(VERBOSITY, sel.value);
     }
 
