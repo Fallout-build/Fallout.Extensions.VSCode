@@ -112,8 +112,9 @@ const SECRET_DEFAULT_MARKER = 'Secrets must be entered via';
 export function loadDeclarations(root: string | undefined, graph?: BuildGraph): BuildDeclarations {
     const schema = readSchema(root);
     return {
-        parameters: graph?.parameters ?? parametersFromSchema(schema),
-        verbosityLevels: schema?.definitions?.Verbosity?.enum ?? [],
+        // An empty list counts as absent: it must not hide what the schema declares.
+        parameters: graph?.parameters?.length ? graph.parameters : parametersFromSchema(schema),
+        verbosityLevels: stringList(schema?.definitions?.Verbosity?.enum),
     };
 }
 
@@ -137,6 +138,7 @@ function parametersFromSchema(schema: any): ParameterDecl[] {
     const properties: Record<string, any> = schema?.allOf?.[0]?.properties ?? {};
     return Object.entries(properties)
         .map(([name, p]): ParameterDecl => {
+            p = p ?? {}; // a null property must degrade to "unknown", not throw
             const resolved = resolveRef(schema, p);
             const values = resolved.enum ?? resolved.items?.enum ?? resolveRef(schema, resolved.items).enum;
             return {
@@ -147,6 +149,10 @@ function parametersFromSchema(schema: any): ParameterDecl[] {
             };
         })
         .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function stringList(value: unknown): string[] {
+    return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
 }
 
 function resolveRef(schema: any, node: any): any {

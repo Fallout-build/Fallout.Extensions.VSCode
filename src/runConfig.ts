@@ -129,11 +129,14 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
   // because it is still passed to the build until the user changes it.
   function fillSelect(sel, values, current) {
     sel.innerHTML = '';
+    // Names are case-insensitive, so a stored "quiet" is the listed "Quiet", not unsupported.
+    const match = values.find(v => lower(v) === lower(current));
+    if (match !== undefined) { current = match; }
     const all = ['', ...values];
-    if (current !== '' && !values.includes(current)) { all.push(current); }
+    if (current !== '' && match === undefined) { all.push(current); }
     for (const v of all) {
       const o = document.createElement('option'); o.value = v;
-      o.textContent = v === '' ? '(default)' : values.includes(v) || v === '' ? v : v + ' (unsupported)';
+      o.textContent = v === '' ? '(default)' : values.includes(v) ? v : v + ' (unsupported)';
       sel.append(o);
     }
     sel.value = current;
@@ -156,7 +159,10 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
     const stored = new Map(state.parameters.map(p => [lower(p.name), p.value]));
     const declaredParams = declared.parameters.filter(p => !p.secret);
     const declaredSecrets = declared.parameters.filter(p => p.secret);
-    const declaredNames = new Set(declared.parameters.map(p => lower(p.name)));
+    // Only plain declarations own a row here; a stored plain parameter named like a declared secret
+    // stays visible as free-form, since it is still passed as --name value in plaintext.
+    const declaredNames = new Set(declaredParams.map(p => lower(p.name)));
+    const declaredSecretNames = new Set(declaredSecrets.map(p => lower(p.name)));
 
     // Verbosity: levels come from the build's schema, so 10.5's Information appears only on 10.5+.
     const hasVerbosity = declared.verbosityLevels.length > 0;
@@ -198,7 +204,8 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
     const ds = el('declaredSecrets');
     ds.innerHTML = '';
     for (const d of declaredSecrets) {
-      const isSet = state.secretNames.includes(d.name);
+      const storedName = state.secretNames.find(n => lower(n) === lower(d.name));
+      const isSet = storedName !== undefined;
       const row = document.createElement('div');
       row.className = 'row';
       const name = document.createElement('span'); name.className = 'name'; name.textContent = d.name;
@@ -208,7 +215,7 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
         const masked = document.createElement('span'); masked.className = 'secret-val'; masked.textContent = '••••••••';
         masked.style.flex = '1 1 auto';
         const rm = document.createElement('button'); rm.className = 'icon'; rm.textContent = '✕';
-        rm.addEventListener('click', () => send({ type: 'removeSecret', name: d.name }));
+        rm.addEventListener('click', () => send({ type: 'removeSecret', name: storedName }));
         row.append(masked, rm);
       } else {
         const input = document.createElement('input'); input.type = 'password'; input.placeholder = 'not set';
@@ -222,7 +229,7 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
     const secrets = el('secrets');
     secrets.innerHTML = '';
     for (const name of state.secretNames) {
-      if (declaredSecrets.some(d => d.name === name)) { continue; }
+      if (declaredSecretNames.has(lower(name))) { continue; }
       const row = document.createElement('div');
       row.className = 'row';
       const n = document.createElement('span'); n.className = 'name'; n.textContent = name;

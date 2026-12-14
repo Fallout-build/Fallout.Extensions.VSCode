@@ -88,3 +88,8 @@ test('loadDeclarations: a schema caught mid-write is treated as absent, not an e
     const root = workspaceWith(undefined, '.fallout', '{ "definitions": ');
     assert.deepEqual(loadDeclarations(root), { parameters: [], verbosityLevels: [] });
 });
+
+test('loadDeclarations: an empty parameters[] in the graph falls back to the schema', () => {
+    const { parameters } = loadDeclarations(workspaceWith(schema), emptyGraph({ parameters: [] }));
+    assert.equal(parameters.length, 4);
+});
