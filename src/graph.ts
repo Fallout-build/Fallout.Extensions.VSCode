@@ -90,6 +90,23 @@ export function loadGraph(source: GraphSource): BuildGraph {
     return JSON.parse(fs.readFileSync(source.file, 'utf8'));
 }
 
+/**
+ * Like {@link loadGraph}, but a file that fails to parse falls back to `previous` when there is one.
+ * The framework rewrites the file in place on every target transition, so a read can land on an
+ * empty or half-written file; the next change event reads the finished one. Throws only when there
+ * is nothing earlier to fall back to.
+ */
+export function loadGraphKeeping(source: GraphSource, previous: BuildGraph | undefined): BuildGraph {
+    try {
+        return loadGraph(source);
+    } catch (e) {
+        if (previous) {
+            return previous;
+        }
+        throw e;
+    }
+}
+
 /** Mermaid class name per status. Exported so tests and the page agree on the names. */
 export const STATUS_CLASS: Record<TargetStatus, string> = {
     queued: 'statusQueued',
@@ -132,12 +149,14 @@ export function toMermaid(graph: BuildGraph): string {
     }
     lines.push('  classDef defaultTarget stroke-width:3px,font-weight:bold');
     lines.push('  classDef unlisted opacity:0.45,stroke-dasharray:3 3');
-    // Translucent fills keep the node text readable in both light and dark themes.
-    lines.push(`  classDef ${STATUS_CLASS.queued} stroke:#d29922,stroke-width:2px`);
+    // Translucent fills keep the node text readable in both light and dark themes. Statuses set only
+    // colours (plus a 3px border where it matches the default marker), so a default or unlisted target
+    // keeps its bold border or fade whatever its status.
+    lines.push(`  classDef ${STATUS_CLASS.queued} stroke:#d29922`);
     lines.push(`  classDef ${STATUS_CLASS.running} fill:#2f81f733,stroke:#2f81f7,stroke-width:3px`);
     lines.push(`  classDef ${STATUS_CLASS.succeeded} fill:#2ea04333,stroke:#2ea043`);
     lines.push(`  classDef ${STATUS_CLASS.failed} fill:#f8514933,stroke:#f85149,stroke-width:3px`);
-    lines.push(`  classDef ${STATUS_CLASS.skipped} stroke:#8b949e,opacity:0.6`);
+    lines.push(`  classDef ${STATUS_CLASS.skipped} fill:#8b949e22,stroke:#8b949e`);
     return lines.join('\n');
 }
 

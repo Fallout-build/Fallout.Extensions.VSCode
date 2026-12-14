@@ -139,6 +139,22 @@ test('a status change in a second graph message restyles the node', async () => 
     }
 });
 
+test('a status does not override the default marker or the unlisted fade', async () => {
+    const { page } = await openPage();
+    try {
+        await sendGraph(page, 'flowchart TD\n  D["D"]\n  U["U"]\n  class D defaultTarget\n  class U unlisted\n  class D statusQueued\n  class U statusSkipped\n' +
+            toMermaid({ version: 1, targets: [] }).split('\n').filter(l => l.includes('classDef')).join('\n'));
+        const style = (name: string) => page.locator('#graph g.node', { hasText: name }).evaluate(el => {
+            const shape = el.querySelector('rect, polygon')!;
+            return { stroke: getComputedStyle(shape).strokeWidth, opacity: getComputedStyle(shape).opacity }; // classDef styles land on the shape, not the <g>
+        });
+        assert.equal((await style('D')).stroke, '3px');   // queued default target keeps its bold border
+        assert.equal((await style('U')).opacity, '0.45'); // skipped unlisted target keeps the full fade
+    } finally {
+        await page.close();
+    }
+});
+
 test('targets without a status keep the plain look', async () => {
     const { page } = await openPage();
     try {

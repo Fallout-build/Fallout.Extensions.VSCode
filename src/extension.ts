@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { BuildGraph, GraphSource, RELATIONS, Relation, Target, TargetStatus, checkCompatibility, findGraphFile, hasRelations, loadGraph, relatedTargets, sortTargets, statusOf } from './model';
+import { BuildGraph, GraphSource, RELATIONS, Relation, Target, TargetStatus, checkCompatibility, findGraphFile, hasRelations, loadGraph, loadGraphKeeping, relatedTargets, sortTargets, statusOf } from './model';
 import { GraphPanel } from './graphPanel';
 import { goToTarget } from './goToTarget';
 import { RunConfigStore, RunConfigViewProvider } from './runConfig';
@@ -99,7 +99,8 @@ class FalloutTargetsProvider implements vscode.TreeDataProvider<TargetItem> {
             return []; // empty view -> viewsWelcome content kicks in
         }
         try {
-            this.graph = loadGraph(this.source);
+            // Mid-write reads are expected while a build runs; keep showing the last good graph.
+            this.graph = loadGraphKeeping(this.source, this.graph);
         } catch (e) {
             void vscode.window.showWarningMessage(`Fallout: could not parse ${this.source.file}: ${e}`);
             return [];

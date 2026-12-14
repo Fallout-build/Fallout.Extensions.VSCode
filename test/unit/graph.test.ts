@@ -3,7 +3,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { BuildGraph, STATUS_CLASS, SUPPORTED_SCHEMA_VERSION, TARGET_STATUSES, compatibilityMessage, loadGraph, locateGraphFile, statusOf, toMermaid } from '../../src/graph';
+import { BuildGraph, STATUS_CLASS, SUPPORTED_SCHEMA_VERSION, TARGET_STATUSES, compatibilityMessage, loadGraph, loadGraphKeeping, locateGraphFile, statusOf, toMermaid } from '../../src/graph';
 
 // Compiled to out-test/test/unit, so the repo root is three levels up.
 const fixtures = path.resolve(__dirname, '../../../test/fixtures');
@@ -133,4 +133,37 @@ test('loadGraph: parses the fixture graph', () => {
     assert.equal(loaded.version, SUPPORTED_SCHEMA_VERSION);
     assert.equal(loaded.targets.length, 5);
     assert.deepEqual(loaded.targets.find(t => t.name === 'Compile')?.triggers, ['Pack']);
+});
+
+test('loadGraphKeeping: a half-written file keeps the last good graph', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fallout-graph-'));
+    try {
+        const file = path.join(dir, 'build-graph.json');
+        const good = graph([target('A', { status: 'running' })]);
+        fs.writeFileSync(file, JSON.stringify(good));
+        const source = { root: dir, file };
+        const first = loadGraphKeeping(source, undefined);
+        assert.equal(first.targets[0].name, 'A');
+
+        fs.writeFileSync(file, '');                       // truncated, as in the instant before the rewrite
+        assert.equal(loadGraphKeeping(source, first), first);
+        fs.writeFileSync(file, '{"version":1,"targets":[{"name":'); // cut off mid-write
+        assert.equal(loadGraphKeeping(source, first), first);
+
+        fs.writeFileSync(file, JSON.stringify(graph([target('A', { status: 'succeeded' })])));
+        assert.equal(loadGraphKeeping(source, first).targets[0].status, 'succeeded'); // the finished write wins
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('loadGraphKeeping: with nothing earlier to keep, a bad file still throws', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fallout-graph-'));
+    try {
+        const file = path.join(dir, 'build-graph.json');
+        fs.writeFileSync(file, '{not json');
+        assert.throws(() => loadGraphKeeping({ root: dir, file }, undefined));
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
