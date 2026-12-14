@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { BuildGraph, GraphSource, RELATIONS, Relation, Target, checkCompatibility, findGraphFile, hasRelations, loadGraph, relatedTargets, sortTargets } from './model';
 import { GraphPanel } from './graphPanel';
 import { goToTarget } from './goToTarget';
+import { disposeMigrations, hasNukeRepo, migrateFromNuke, promptIfNukeRepo } from './migrate';
 import { RunConfigStore, RunConfigViewProvider } from './runConfig';
 
 const RELATION_LABELS: Record<Relation, string> = {
@@ -216,6 +217,44 @@ export function activate(context: vscode.ExtensionContext): void {
             }
         }),
     );
+
+    // Drives the "migrate from NUKE" welcome content in the empty Build views.
+    const updateNukeContext = () => void vscode.commands.executeCommand('setContext', 'fallout.nukeRepo', hasNukeRepo());
+    const afterMigration = () => { updateNukeContext(); provider.refresh(); };
+    updateNukeContext();
+
+    // The detection walk is synchronous, so a burst of watcher events (a rename touches both dirs) is
+    // coalesced into one run.
+    let pending: NodeJS.Timeout | undefined;
+    const afterMigrationSoon = () => {
+        clearTimeout(pending);
+        pending = setTimeout(afterMigration, 250);
+    };
+
+    // The migrator renames .nuke/ to .fallout/. The terminal closing is the primary signal; the watchers
+    // also catch a rename done outside the extension.
+    const falloutDirWatcher = vscode.workspace.createFileSystemWatcher('**/.fallout');
+    falloutDirWatcher.onDidCreate(afterMigrationSoon);
+    falloutDirWatcher.onDidDelete(afterMigrationSoon);
+    const nukeDirWatcher = vscode.workspace.createFileSystemWatcher('**/.nuke');
+    nukeDirWatcher.onDidCreate(afterMigrationSoon);
+    nukeDirWatcher.onDidDelete(afterMigrationSoon);
+
+    context.subscriptions.push(
+        falloutDirWatcher,
+        nukeDirWatcher,
+        { dispose: () => clearTimeout(pending) },
+        // A folder added later gets the same welcome content and one-time prompt as one open at startup.
+        vscode.workspace.onDidChangeWorkspaceFolders(() => {
+            updateNukeContext();
+            void promptIfNukeRepo(context, afterMigration);
+        }),
+        vscode.commands.registerCommand('fallout.migrateFromNuke', () => migrateFromNuke(afterMigration)),
+    );
+
+    void promptIfNukeRepo(context, afterMigration);
 }
 
-export function deactivate(): void {}
+export function deactivate(): void {
+    disposeMigrations();
+}
