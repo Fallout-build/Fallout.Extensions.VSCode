@@ -1,15 +1,20 @@
 import * as vscode from 'vscode';
 import { RunConfigStore } from './runConfigStore';
+import { BuildDeclarations } from './graph';
 
 export { Parameter, RunConfigStore } from './runConfigStore';
 
-/** The "Run Configuration" webview view — a form for parameters and secret names. */
+/**
+ * The "Run Configuration" webview view — a form for parameters and secrets. Members the build
+ * declares are listed up front; free-form rows remain for anything else.
+ */
 export class RunConfigViewProvider implements vscode.WebviewViewProvider {
     private view: vscode.WebviewView | undefined;
 
     constructor(
         private readonly store: RunConfigStore,
         disposables: vscode.Disposable[],
+        private readonly getDeclarations: () => BuildDeclarations,
     ) {
         disposables.push(this.store.onDidChange(() => this.postState()));
     }
@@ -40,11 +45,17 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
         });
     }
 
+    /** Re-reads what the build declares (called when the graph or schema file changes). */
+    refreshDeclarations(): void {
+        this.postState();
+    }
+
     private postState(): void {
         void this.view?.webview.postMessage({
             type: 'state',
             parameters: this.store.getParameters(),
             secretNames: this.store.getSecretNames(),
+            declared: this.getDeclarations(),
         });
     }
 
@@ -69,11 +80,20 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
   .name { flex: 0 0 40%; font-family: var(--vscode-editor-font-family); }
   .hint { opacity: 0.65; font-size: 11px; margin: 2px 0 8px; }
   .secret-val { font-family: var(--vscode-editor-font-family); opacity: 0.6; }
+  .secret-val.unset { font-style: italic; }
+  select { flex: 1 1 auto; min-width: 0; background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground);
+           border: 1px solid var(--vscode-dropdown-border, transparent); padding: 3px 6px; border-radius: 2px; }
 </style>
 </head>
 <body>
+  <div id="verbosityBlock" hidden>
+    <h4>Verbosity</h4>
+    <div class="row"><select id="verbosity"></select></div>
+  </div>
+
   <h4>Parameters</h4>
-  <div class="hint">Passed to local runs as <code>--name value</code>.</div>
+  <div class="hint">Passed to local runs as <code>--name value</code>. Empty values are not passed.</div>
+  <div id="declaredParams"></div>
   <div id="params"></div>
   <div class="row">
     <input id="pName" class="name" placeholder="name" />
@@ -83,6 +103,7 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
 
   <h4>Secrets</h4>
   <div class="hint">Stored in the OS keychain (SecretStorage); passed as environment variables. Values are never shown.</div>
+  <div id="declaredSecrets"></div>
   <div id="secrets"></div>
   <div class="row">
     <input id="sName" class="name" placeholder="name" />
@@ -94,29 +115,127 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
   const vscodeApi = acquireVsCodeApi();
   const el = id => document.getElementById(id);
 
+  const VERBOSITY = 'verbosity';
+  const send = msg => vscodeApi.postMessage(msg);
+  const lower = s => s.toLowerCase();
+
+  // An empty value clears the parameter instead of passing "--name ".
+  function setOrClear(name, value) {
+    value = value.trim();
+    send(value === '' ? { type: 'removeParameter', name } : { type: 'setParameter', name, value });
+  }
+
+  // Fills a drop-down. A stored value the build no longer lists stays visible, marked unsupported,
+  // because it is still passed to the build until the user changes it.
+  function fillSelect(sel, values, current) {
+    sel.innerHTML = '';
+    // Names are case-insensitive, so a stored "quiet" is the listed "Quiet", not unsupported.
+    const match = values.find(v => lower(v) === lower(current));
+    if (match !== undefined) { current = match; }
+    const all = ['', ...values];
+    if (current !== '' && match === undefined) { all.push(current); }
+    for (const v of all) {
+      const o = document.createElement('option'); o.value = v;
+      o.textContent = v === '' ? '(default)' : values.includes(v) ? v : v + ' (unsupported)';
+      sel.append(o);
+    }
+    sel.value = current;
+  }
+
+  function valueControl(decl, current) {
+    if (decl.values && decl.values.length > 0) {
+      const sel = document.createElement('select');
+      fillSelect(sel, decl.values, current);
+      sel.addEventListener('change', () => setOrClear(decl.name, sel.value));
+      return sel;
+    }
+    const input = document.createElement('input'); input.value = current;
+    input.addEventListener('change', () => setOrClear(decl.name, input.value));
+    return input;
+  }
+
   function render(state) {
+    const declared = state.declared || { parameters: [], verbosityLevels: [] };
+    const stored = new Map(state.parameters.map(p => [lower(p.name), p.value]));
+    const declaredParams = declared.parameters.filter(p => !p.secret);
+    const declaredSecrets = declared.parameters.filter(p => p.secret);
+    // Only plain declarations own a row here; a stored plain parameter named like a declared secret
+    // stays visible as free-form, since it is still passed as --name value in plaintext.
+    const declaredNames = new Set(declaredParams.map(p => lower(p.name)));
+    const declaredSecretNames = new Set(declaredSecrets.map(p => lower(p.name)));
+
+    // Verbosity: levels come from the build's schema, so 10.5's Information appears only on 10.5+.
+    const hasVerbosity = declared.verbosityLevels.length > 0;
+    el('verbosityBlock').hidden = !hasVerbosity;
+    if (hasVerbosity) {
+      const sel = el('verbosity');
+      fillSelect(sel, declared.verbosityLevels, stored.get(VERBOSITY) ?? '');
+      sel.onchange = () => setOrClear(VERBOSITY, sel.value);
+    }
+
+    const dp = el('declaredParams');
+    dp.innerHTML = '';
+    for (const d of declaredParams) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const name = document.createElement('span'); name.className = 'name'; name.textContent = d.name;
+      if (d.description) { name.title = d.description; }
+      row.append(name, valueControl(d, stored.get(lower(d.name)) ?? ''));
+      dp.append(row);
+    }
+
+    // Free-form rows: stored parameters the build does not declare (verbosity has its own control).
     const params = el('params');
     params.innerHTML = '';
     for (const p of state.parameters) {
+      if (declaredNames.has(lower(p.name)) || (hasVerbosity && lower(p.name) === VERBOSITY)) { continue; }
       const row = document.createElement('div');
       row.className = 'row';
       const name = document.createElement('span'); name.className = 'name'; name.textContent = p.name;
       const val = document.createElement('input'); val.value = p.value;
-      val.addEventListener('change', () => vscodeApi.postMessage({ type: 'setParameter', name: p.name, value: val.value }));
+      val.addEventListener('change', () => send({ type: 'setParameter', name: p.name, value: val.value }));
       const rm = document.createElement('button'); rm.className = 'icon'; rm.textContent = '✕';
-      rm.addEventListener('click', () => vscodeApi.postMessage({ type: 'removeParameter', name: p.name }));
+      rm.addEventListener('click', () => send({ type: 'removeParameter', name: p.name }));
       row.append(name, val, rm);
       params.append(row);
     }
+
+    // Declared secrets read "not set" until a value is stored; values never reach this page.
+    const ds = el('declaredSecrets');
+    ds.innerHTML = '';
+    for (const d of declaredSecrets) {
+      const storedName = state.secretNames.find(n => lower(n) === lower(d.name));
+      const isSet = storedName !== undefined;
+      const row = document.createElement('div');
+      row.className = 'row';
+      const name = document.createElement('span'); name.className = 'name'; name.textContent = d.name;
+      if (d.description) { name.title = d.description; }
+      row.append(name);
+      if (isSet) {
+        const masked = document.createElement('span'); masked.className = 'secret-val'; masked.textContent = '••••••••';
+        masked.style.flex = '1 1 auto';
+        const rm = document.createElement('button'); rm.className = 'icon'; rm.textContent = '✕';
+        rm.addEventListener('click', () => send({ type: 'removeSecret', name: storedName }));
+        row.append(masked, rm);
+      } else {
+        const input = document.createElement('input'); input.type = 'password'; input.placeholder = 'not set';
+        const set = document.createElement('button'); set.textContent = 'Set';
+        set.addEventListener('click', () => { if (input.value) { send({ type: 'setSecret', name: d.name, value: input.value }); } });
+        row.append(input, set);
+      }
+      ds.append(row);
+    }
+
     const secrets = el('secrets');
     secrets.innerHTML = '';
     for (const name of state.secretNames) {
+      if (declaredSecretNames.has(lower(name))) { continue; }
       const row = document.createElement('div');
       row.className = 'row';
       const n = document.createElement('span'); n.className = 'name'; n.textContent = name;
       const masked = document.createElement('span'); masked.className = 'secret-val'; masked.textContent = '••••••••';
       const rm = document.createElement('button'); rm.className = 'icon'; rm.textContent = '✕';
-      rm.addEventListener('click', () => vscodeApi.postMessage({ type: 'removeSecret', name }));
+      rm.addEventListener('click', () => send({ type: 'removeSecret', name }));
       row.append(n, masked, rm);
       secrets.append(row);
     }

@@ -56,16 +56,20 @@ export class RunConfigStore {
         return this.context.workspaceState.get<Parameter[]>(PARAMS_KEY, []);
     }
 
+    /** Names compare ignoring case, like the framework's argument parser. A blank value clears the parameter. */
     async setParameter(name: string, value: string): Promise<void> {
-        const params = this.getParameters().filter(p => p.name !== name);
-        params.push({ name, value });
+        const key = name.trim().toLowerCase();
+        const trimmed = value.trim();
+        const params = this.getParameters().filter(p => p.name.toLowerCase() !== key);
+        if (trimmed !== '') { params.push({ name: name.trim(), value: trimmed }); }
         params.sort((a, b) => a.name.localeCompare(b.name));
         await this.context.workspaceState.update(PARAMS_KEY, params);
         this.fire();
     }
 
     async removeParameter(name: string): Promise<void> {
-        await this.context.workspaceState.update(PARAMS_KEY, this.getParameters().filter(p => p.name !== name));
+        const key = name.trim().toLowerCase();
+        await this.context.workspaceState.update(PARAMS_KEY, this.getParameters().filter(p => p.name.toLowerCase() !== key));
         this.fire();
     }
 
@@ -90,6 +94,7 @@ export class RunConfigStore {
     /** Parameters rendered as a CLI argument string, e.g. `--configuration Release`. */
     buildArgs(): string {
         return this.getParameters()
+            .filter(p => p.value.trim() !== '')
             .map(p => `--${p.name} ${quoteArg(p.value)}`)
             .join(' ');
     }
