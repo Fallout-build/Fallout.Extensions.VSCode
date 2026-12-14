@@ -28,6 +28,7 @@ export function graphHtml({ nonce, cspSource, mermaidUri }: GraphPageOptions): s
     <div id="legend">
         solid &rarr; depends on &nbsp;&bull;&nbsp; dashed &rarr; runs after &nbsp;&bull;&nbsp;
         thick &rarr; triggers &nbsp;&bull;&nbsp; bold border = default target &nbsp;&bull;&nbsp;
+        border colour = run status &nbsp;&bull;&nbsp;
         <b>click a target to run it</b>
     </div>
     <div id="graph"></div>

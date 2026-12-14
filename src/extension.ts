@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { BuildGraph, GraphSource, RELATIONS, Relation, Target, checkCompatibility, findGraphFile, hasRelations, loadGraph, relatedTargets, sortTargets } from './model';
+import { BuildGraph, GraphSource, RELATIONS, Relation, Target, TargetStatus, checkCompatibility, findGraphFile, hasRelations, loadGraph, relatedTargets, sortTargets, statusOf } from './model';
 import { GraphPanel } from './graphPanel';
 import { goToTarget } from './goToTarget';
 import { RunConfigStore, RunConfigViewProvider } from './runConfig';
@@ -18,6 +18,14 @@ const RELATION_ICONS: Record<Relation, string> = {
     triggers: 'zap',
 };
 
+const STATUS_ICONS: Record<TargetStatus, { icon: string; color?: string }> = {
+    queued: { icon: 'clock', color: 'testing.iconQueued' },
+    running: { icon: 'sync~spin' },
+    succeeded: { icon: 'pass', color: 'testing.iconPassed' },
+    failed: { icon: 'error', color: 'testing.iconFailed' },
+    skipped: { icon: 'debug-step-over', color: 'testing.iconSkipped' },
+};
+
 class TargetItem extends vscode.TreeItem {
     constructor(
         public readonly target: Target,
@@ -29,19 +37,25 @@ class TargetItem extends vscode.TreeItem {
             hasChildren ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
         );
         this.contextValue = 'falloutTarget';
+        // Child rows are relations, not targets in their own right, so only root rows show a run state.
+        const status = relation ? undefined : statusOf(target);
         this.description = relation
             ? RELATION_LABELS[relation]
-            : [target.default ? 'default' : undefined, target.description ?? undefined]
+            : [status, target.default ? 'default' : undefined, target.description ?? undefined]
                 .filter(Boolean)
                 .join(' — ');
         this.iconPath = relation
             ? new vscode.ThemeIcon(RELATION_ICONS[relation])
+            : status
+            ? new vscode.ThemeIcon(STATUS_ICONS[status].icon,
+                STATUS_ICONS[status].color ? new vscode.ThemeColor(STATUS_ICONS[status].color!) : undefined)
             : new vscode.ThemeIcon(
                 target.default ? 'rocket' : target.listed ? 'circle-large-outline' : 'circle-slash',
                 target.listed ? undefined : new vscode.ThemeColor('disabledForeground'));
         const lines = [
             `**${target.name}**${target.default ? ' _(default target)_' : ''}${target.listed ? '' : ' _(unlisted)_'}`,
             target.description ?? undefined,
+            status ? `status: ${status}` : undefined,
             ...RELATIONS
                 .filter(r => target[r].length > 0)
                 .map(r => `${RELATION_LABELS[r]}: ${target[r].join(', ')}`),

@@ -8,6 +8,10 @@ export type Relation = 'dependsOn' | 'after' | 'triggeredBy' | 'triggers';
 /** Every relation, in the order the tree shows them as children. */
 export const RELATIONS: readonly Relation[] = ['dependsOn', 'after', 'triggeredBy', 'triggers'];
 
+/** Run states the framework emits in a target's `status`. */
+export const TARGET_STATUSES = ['queued', 'running', 'succeeded', 'failed', 'skipped'] as const;
+export type TargetStatus = typeof TARGET_STATUSES[number];
+
 /** A single build target, as emitted into build-graph.json. */
 export interface Target {
     name: string;
@@ -21,6 +25,12 @@ export interface Target {
     after: string[];
     triggeredBy: string[];
     triggers: string[];
+    /**
+     * Run state, rewritten on every transition. `null` for a target with no run information, absent
+     * from a plan-only snapshot or an older framework. Typed as `string` because a newer framework
+     * may add values; read it through {@link statusOf}.
+     */
+    status?: string | null;
 }
 
 /** Parsed contents of build-graph.json. */
@@ -80,6 +90,15 @@ export function loadGraph(source: GraphSource): BuildGraph {
     return JSON.parse(fs.readFileSync(source.file, 'utf8'));
 }
 
+/** Mermaid class name per status. Exported so tests and the page agree on the names. */
+export const STATUS_CLASS: Record<TargetStatus, string> = {
+    queued: 'statusQueued',
+    running: 'statusRunning',
+    succeeded: 'statusSucceeded',
+    failed: 'statusFailed',
+    skipped: 'statusSkipped',
+};
+
 /**
  * Builds the Mermaid flowchart definition. Same edge semantics as the --plan HTML:
  * solid = execution dependency, dashed = order dependency, thick = trigger.
@@ -104,9 +123,27 @@ export function toMermaid(graph: BuildGraph): string {
     if (unlisted.length > 0) {
         lines.push(`  class ${unlisted.join(',')} unlisted`);
     }
+    // One class per status, e.g. `class A,B statusRunning`; targets with no known status get none.
+    for (const status of TARGET_STATUSES) {
+        const names = graph.targets.filter(t => statusOf(t) === status).map(t => t.name);
+        if (names.length > 0) {
+            lines.push(`  class ${names.join(',')} ${STATUS_CLASS[status]}`);
+        }
+    }
     lines.push('  classDef defaultTarget stroke-width:3px,font-weight:bold');
     lines.push('  classDef unlisted opacity:0.45,stroke-dasharray:3 3');
+    // Translucent fills keep the node text readable in both light and dark themes.
+    lines.push(`  classDef ${STATUS_CLASS.queued} stroke:#d29922,stroke-width:2px`);
+    lines.push(`  classDef ${STATUS_CLASS.running} fill:#2f81f733,stroke:#2f81f7,stroke-width:3px`);
+    lines.push(`  classDef ${STATUS_CLASS.succeeded} fill:#2ea04333,stroke:#2ea043`);
+    lines.push(`  classDef ${STATUS_CLASS.failed} fill:#f8514933,stroke:#f85149,stroke-width:3px`);
+    lines.push(`  classDef ${STATUS_CLASS.skipped} stroke:#8b949e,opacity:0.6`);
     return lines.join('\n');
+}
+
+/** The target's run state, or `undefined` when it has none or the value is not one this extension knows. */
+export function statusOf(target: Target): TargetStatus | undefined {
+    return TARGET_STATUSES.find(s => s === target.status);
 }
 
 /** Whether a target has any relation to expand in the tree. */
