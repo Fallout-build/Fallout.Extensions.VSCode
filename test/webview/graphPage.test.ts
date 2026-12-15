@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Browser, Page, chromium } from 'playwright-core';
 import { graphHtml } from '../../src/graphPage';
-import { loadGraph, locateGraphFile, toMermaid } from '../../src/graph';
+import { BuildGraph, STATUS_CLASS, loadGraph, locateGraphFile, toMermaid } from '../../src/graph';
 
 // Loads the real webview page outside VS Code: Mermaid is served from node_modules, and
 // `acquireVsCodeApi` is stubbed to record what the page posts back to the extension.
@@ -109,6 +109,57 @@ test('the default target is styled bold, unlisted targets are faded', async () =
         assert.equal(await strokeWidth('Compile'), '3px');
         assert.notEqual(await strokeWidth('Pack'), '3px');
         assert.equal(await page.locator('#graph g.node.unlisted').count(), 1);
+    } finally {
+        await page.close();
+    }
+});
+
+test('a status change in a second graph message restyles the node', async () => {
+    const base = loadGraph(locateGraphFile([path.join(repoRoot, 'test', 'fixtures', 'workspace')])!);
+    const withStatus = (status: string | null): string => toMermaid({
+        ...base,
+        targets: base.targets.map(t => t.name === 'Compile' ? { ...t, status } : t),
+    } as BuildGraph);
+    const { page } = await openPage();
+    try {
+        await sendGraph(page, withStatus('running'));
+        const compile = page.locator('#graph g.node', { hasText: 'Compile' });
+        assert.ok(await compile.evaluate((el, cls) => el.classList.contains(cls), STATUS_CLASS.running));
+        // The class has to carry a style, not just exist: running is the blue border.
+        assert.equal(await compile.locator('rect, polygon').first().evaluate(el => getComputedStyle(el).stroke), 'rgb(47, 129, 247)');
+
+        await page.evaluate(d => window.postMessage({ type: 'graph', definition: d }, '*'), withStatus('failed'));
+        await page.waitForFunction(cls => document.querySelector('#graph g.node.' + cls) !== null, STATUS_CLASS.failed);
+        assert.equal(await page.locator(`#graph g.node.${STATUS_CLASS.running}`).count(), 0);
+        assert.equal(await page.locator(`#graph g.node.${STATUS_CLASS.failed}`).count(), 1);
+        // Only the target that has a status is styled.
+        assert.equal(await page.locator('#graph g.node[class*="status"]').count(), 1);
+    } finally {
+        await page.close();
+    }
+});
+
+test('a status does not override the default marker or the unlisted fade', async () => {
+    const { page } = await openPage();
+    try {
+        await sendGraph(page, 'flowchart TD\n  D["D"]\n  U["U"]\n  class D defaultTarget\n  class U unlisted\n  class D statusQueued\n  class U statusSkipped\n' +
+            toMermaid({ version: 1, targets: [] }).split('\n').filter(l => l.includes('classDef')).join('\n'));
+        const style = (name: string) => page.locator('#graph g.node', { hasText: name }).evaluate(el => {
+            const shape = el.querySelector('rect, polygon')!;
+            return { stroke: getComputedStyle(shape).strokeWidth, opacity: getComputedStyle(shape).opacity }; // classDef styles land on the shape, not the <g>
+        });
+        assert.equal((await style('D')).stroke, '3px');   // queued default target keeps its bold border
+        assert.equal((await style('U')).opacity, '0.45'); // skipped unlisted target keeps the full fade
+    } finally {
+        await page.close();
+    }
+});
+
+test('targets without a status keep the plain look', async () => {
+    const { page } = await openPage();
+    try {
+        await sendGraph(page, definition);
+        assert.equal(await page.locator('#graph g.node[class*="status"]').count(), 0);
     } finally {
         await page.close();
     }

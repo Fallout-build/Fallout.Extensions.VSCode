@@ -3,7 +3,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { BuildGraph, SUPPORTED_SCHEMA_VERSION, compatibilityMessage, loadGraph, locateGraphFile, toMermaid } from '../../src/graph';
+import { BuildGraph, STATUS_CLASS, SUPPORTED_SCHEMA_VERSION, TARGET_STATUSES, compatibilityMessage, loadGraph, loadGraphKeeping, locateGraphFile, statusOf, toMermaid } from '../../src/graph';
 
 // Compiled to out-test/test/unit, so the repo root is three levels up.
 const fixtures = path.resolve(__dirname, '../../../test/fixtures');
@@ -41,6 +41,47 @@ test('toMermaid: marks default and unlisted targets', () => {
 test('toMermaid: omits class lines when nothing is default or unlisted', () => {
     const out = toMermaid(graph([target('A')]));
     assert.doesNotMatch(out, /^ {2}class /m);
+});
+
+test('statusOf: every status the framework emits is recognised', () => {
+    for (const status of TARGET_STATUSES) {
+        assert.equal(statusOf(target('A', { status })), status);
+    }
+    assert.deepEqual([...TARGET_STATUSES], ['queued', 'running', 'succeeded', 'failed', 'skipped']);
+});
+
+test('statusOf: null, absent and unknown values mean no status', () => {
+    assert.equal(statusOf(target('A', { status: null })), undefined);
+    assert.equal(statusOf(target('A')), undefined);
+    assert.equal(statusOf(target('A', { status: 'paused' })), undefined);
+    assert.equal(statusOf(target('A', { status: 'Running' })), undefined); // case-sensitive, as emitted
+});
+
+test('toMermaid: each status gets its class, grouped per status', () => {
+    const out = toMermaid(graph([
+        target('A', { status: 'succeeded' }), target('B', { status: 'succeeded' }),
+        target('C', { status: 'running' }), target('D', { status: 'failed' }),
+        target('E', { status: 'queued' }), target('F', { status: 'skipped' }),
+    ]));
+    assert.match(out, new RegExp(`^ {2}class A,B ${STATUS_CLASS.succeeded}$`, 'm'));
+    assert.match(out, new RegExp(`^ {2}class C ${STATUS_CLASS.running}$`, 'm'));
+    assert.match(out, new RegExp(`^ {2}class D ${STATUS_CLASS.failed}$`, 'm'));
+    assert.match(out, new RegExp(`^ {2}class E ${STATUS_CLASS.queued}$`, 'm'));
+    assert.match(out, new RegExp(`^ {2}class F ${STATUS_CLASS.skipped}$`, 'm'));
+    for (const cls of Object.values(STATUS_CLASS)) {
+        assert.match(out, new RegExp(`^ {2}classDef ${cls} `, 'm'), `${cls} is defined`);
+    }
+});
+
+test('toMermaid: null, absent and unknown status add no status class', () => {
+    const out = toMermaid(graph([target('A', { status: null }), target('B'), target('C', { status: 'paused' })]));
+    assert.doesNotMatch(out, /^ {2}class /m);
+});
+
+test('toMermaid: a status class and the default marker can sit on the same target', () => {
+    const out = toMermaid(graph([target('A', { default: true, status: 'running' })]));
+    assert.match(out, /^ {2}class A defaultTarget$/m);
+    assert.match(out, new RegExp(`^ {2}class A ${STATUS_CLASS.running}$`, 'm'));
 });
 
 test('compatibilityMessage: matching line is silent, patch and prerelease ignored', () => {
@@ -92,4 +133,37 @@ test('loadGraph: parses the fixture graph', () => {
     assert.equal(loaded.version, SUPPORTED_SCHEMA_VERSION);
     assert.equal(loaded.targets.length, 5);
     assert.deepEqual(loaded.targets.find(t => t.name === 'Compile')?.triggers, ['Pack']);
+});
+
+test('loadGraphKeeping: a half-written file keeps the last good graph', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fallout-graph-'));
+    try {
+        const file = path.join(dir, 'build-graph.json');
+        const good = graph([target('A', { status: 'running' })]);
+        fs.writeFileSync(file, JSON.stringify(good));
+        const source = { root: dir, file };
+        const first = loadGraphKeeping(source, undefined);
+        assert.equal(first.targets[0].name, 'A');
+
+        fs.writeFileSync(file, '');                       // truncated, as in the instant before the rewrite
+        assert.equal(loadGraphKeeping(source, first), first);
+        fs.writeFileSync(file, '{"version":1,"targets":[{"name":'); // cut off mid-write
+        assert.equal(loadGraphKeeping(source, first), first);
+
+        fs.writeFileSync(file, JSON.stringify(graph([target('A', { status: 'succeeded' })])));
+        assert.equal(loadGraphKeeping(source, first).targets[0].status, 'succeeded'); // the finished write wins
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('loadGraphKeeping: with nothing earlier to keep, a bad file still throws', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fallout-graph-'));
+    try {
+        const file = path.join(dir, 'build-graph.json');
+        fs.writeFileSync(file, '{not json');
+        assert.throws(() => loadGraphKeeping({ root: dir, file }, undefined));
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
