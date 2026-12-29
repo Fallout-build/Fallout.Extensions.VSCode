@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Browser, Page, chromium } from 'playwright-core';
 import { graphHtml } from '../../src/graphPage';
-import { BuildGraph, STATUS_CLASS, loadGraph, locateGraphFile, toMermaid } from '../../src/graph';
+import { BuildGraph, STATUS_STYLE, loadGraph, locateGraphFile, toMermaid } from '../../src/graph';
 
 // Loads the real webview page outside VS Code: Mermaid is served from node_modules, and
 // `acquireVsCodeApi` is stubbed to record what the page posts back to the extension.
@@ -124,14 +124,14 @@ test('a status change in a second graph message restyles the node', async () => 
     try {
         await sendGraph(page, withStatus('running'));
         const compile = page.locator('#graph g.node', { hasText: 'Compile' });
-        assert.ok(await compile.evaluate((el, cls) => el.classList.contains(cls), STATUS_CLASS.running));
+        assert.ok(await compile.evaluate((el, cls) => el.classList.contains(cls), 'statusRunning'));
         // The class has to carry a style, not just exist: running is the blue border.
         assert.equal(await compile.locator('rect, polygon').first().evaluate(el => getComputedStyle(el).stroke), 'rgb(47, 129, 247)');
 
         await page.evaluate(d => window.postMessage({ type: 'graph', definition: d }, '*'), withStatus('failed'));
-        await page.waitForFunction(cls => document.querySelector('#graph g.node.' + cls) !== null, STATUS_CLASS.failed);
-        assert.equal(await page.locator(`#graph g.node.${STATUS_CLASS.running}`).count(), 0);
-        assert.equal(await page.locator(`#graph g.node.${STATUS_CLASS.failed}`).count(), 1);
+        await page.waitForFunction(cls => document.querySelector('#graph g.node.' + cls) !== null, 'statusFailed');
+        assert.equal(await page.locator(`#graph g.node.${'statusRunning'}`).count(), 0);
+        assert.equal(await page.locator(`#graph g.node.${'statusFailed'}`).count(), 1);
         // Only the target that has a status is styled.
         assert.equal(await page.locator('#graph g.node[class*="status"]').count(), 1);
     } finally {
@@ -142,14 +142,31 @@ test('a status change in a second graph message restyles the node', async () => 
 test('a status does not override the default marker or the unlisted fade', async () => {
     const { page } = await openPage();
     try {
-        await sendGraph(page, 'flowchart TD\n  D["D"]\n  U["U"]\n  class D defaultTarget\n  class U unlisted\n  class D statusQueued\n  class U statusSkipped\n' +
-            toMermaid({ version: 1, targets: [] }).split('\n').filter(l => l.includes('classDef')).join('\n'));
+        const tgt = (name: string, over: Partial<BuildGraph['targets'][number]>) =>
+            ({ name, default: false, listed: true, dependsOn: [], after: [], triggeredBy: [], triggers: [], ...over });
+        await sendGraph(page, toMermaid({
+            version: 1,
+            targets: [tgt('D', { default: true, status: 'queued' }), tgt('U', { listed: false, status: 'skipped' }), tgt('P', { status: 'running' })],
+        }));
         const style = (name: string) => page.locator('#graph g.node', { hasText: name }).evaluate(el => {
             const shape = el.querySelector('rect, polygon')!;
             return { stroke: getComputedStyle(shape).strokeWidth, opacity: getComputedStyle(shape).opacity }; // classDef styles land on the shape, not the <g>
         });
         assert.equal((await style('D')).stroke, '3px');   // queued default target keeps its bold border
         assert.equal((await style('U')).opacity, '0.45'); // skipped unlisted target keeps the full fade
+        assert.notEqual((await style('P')).stroke, '3px'); // a status alone never looks like the default marker
+    } finally {
+        await page.close();
+    }
+});
+
+test('the legend names every status, with its glyph', async () => {
+    const { page } = await openPage();
+    try {
+        const legend = (await page.locator('#legend').textContent())!;
+        for (const [status, { glyph }] of Object.entries(STATUS_STYLE)) {
+            assert.ok(legend.includes(`${glyph}\u00a0${status}`), `legend lists "${glyph} ${status}"`);
+        }
     } finally {
         await page.close();
     }

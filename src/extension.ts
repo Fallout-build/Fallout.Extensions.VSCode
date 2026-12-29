@@ -26,6 +26,20 @@ const STATUS_ICONS: Record<TargetStatus, { icon: string; color?: string }> = {
     skipped: { icon: 'debug-step-over', color: 'testing.iconSkipped' },
 };
 
+/** Icon for a row: arrows for relation children, the run state when a target has one, else the default/listed look. */
+function iconFor(target: Target, relation: Relation | undefined, status: TargetStatus | undefined): vscode.ThemeIcon {
+    if (relation) {
+        return new vscode.ThemeIcon(RELATION_ICONS[relation]);
+    }
+    if (status) {
+        const { icon, color } = STATUS_ICONS[status];
+        return new vscode.ThemeIcon(icon, color ? new vscode.ThemeColor(color) : undefined);
+    }
+    return new vscode.ThemeIcon(
+        target.default ? 'rocket' : target.listed ? 'circle-large-outline' : 'circle-slash',
+        target.listed ? undefined : new vscode.ThemeColor('disabledForeground'));
+}
+
 class TargetItem extends vscode.TreeItem {
     constructor(
         public readonly target: Target,
@@ -44,14 +58,7 @@ class TargetItem extends vscode.TreeItem {
             : [status, target.default ? 'default' : undefined, target.description ?? undefined]
                 .filter(Boolean)
                 .join(' — ');
-        this.iconPath = relation
-            ? new vscode.ThemeIcon(RELATION_ICONS[relation])
-            : status
-            ? new vscode.ThemeIcon(STATUS_ICONS[status].icon,
-                STATUS_ICONS[status].color ? new vscode.ThemeColor(STATUS_ICONS[status].color!) : undefined)
-            : new vscode.ThemeIcon(
-                target.default ? 'rocket' : target.listed ? 'circle-large-outline' : 'circle-slash',
-                target.listed ? undefined : new vscode.ThemeColor('disabledForeground'));
+        this.iconPath = iconFor(target, relation, status);
         const lines = [
             `**${target.name}**${target.default ? ' _(default target)_' : ''}${target.listed ? '' : ' _(unlisted)_'}`,
             target.description ?? undefined,

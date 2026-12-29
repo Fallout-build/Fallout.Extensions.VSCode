@@ -107,13 +107,17 @@ export function loadGraphKeeping(source: GraphSource, previous: BuildGraph | und
     }
 }
 
-/** Mermaid class name per status. Exported so tests and the page agree on the names. */
-export const STATUS_CLASS: Record<TargetStatus, string> = {
-    queued: 'statusQueued',
-    running: 'statusRunning',
-    succeeded: 'statusSucceeded',
-    failed: 'statusFailed',
-    skipped: 'statusSkipped',
+/**
+ * How each status looks in the graph: Mermaid class, colour and a glyph. The glyph is prefixed to the node
+ * label so a status never rests on colour alone. The page legend is built from this same table, so the
+ * legend and the graph cannot drift apart.
+ */
+export const STATUS_STYLE: Record<TargetStatus, { cls: string; color: string; glyph: string; fill: boolean }> = {
+    queued: { cls: 'statusQueued', color: '#d29922', glyph: '○', fill: false },
+    running: { cls: 'statusRunning', color: '#2f81f7', glyph: '▶', fill: true },
+    succeeded: { cls: 'statusSucceeded', color: '#2ea043', glyph: '✓', fill: true },
+    failed: { cls: 'statusFailed', color: '#f85149', glyph: '✗', fill: true },
+    skipped: { cls: 'statusSkipped', color: '#8b949e', glyph: '⊘', fill: true },
 };
 
 /**
@@ -124,7 +128,8 @@ export const STATUS_CLASS: Record<TargetStatus, string> = {
 export function toMermaid(graph: BuildGraph): string {
     const lines = ['flowchart TD'];
     for (const t of graph.targets) {
-        lines.push(`  ${t.name}["${t.name}"]`);
+        const status = statusOf(t);
+        lines.push(`  ${t.name}["${status ? `${STATUS_STYLE[status].glyph} ` : ''}${t.name}"]`);
     }
     for (const t of graph.targets) {
         t.dependsOn.forEach(d => lines.push(`  ${d} --> ${t.name}`));
@@ -144,19 +149,17 @@ export function toMermaid(graph: BuildGraph): string {
     for (const status of TARGET_STATUSES) {
         const names = graph.targets.filter(t => statusOf(t) === status).map(t => t.name);
         if (names.length > 0) {
-            lines.push(`  class ${names.join(',')} ${STATUS_CLASS[status]}`);
+            lines.push(`  class ${names.join(',')} ${STATUS_STYLE[status].cls}`);
         }
     }
     lines.push('  classDef defaultTarget stroke-width:3px,font-weight:bold');
     lines.push('  classDef unlisted opacity:0.45,stroke-dasharray:3 3');
-    // Translucent fills keep the node text readable in both light and dark themes. Statuses set only
-    // colours (plus a 3px border where it matches the default marker), so a default or unlisted target
-    // keeps its bold border or fade whatever its status.
-    lines.push(`  classDef ${STATUS_CLASS.queued} stroke:#d29922`);
-    lines.push(`  classDef ${STATUS_CLASS.running} fill:#2f81f733,stroke:#2f81f7,stroke-width:3px`);
-    lines.push(`  classDef ${STATUS_CLASS.succeeded} fill:#2ea04333,stroke:#2ea043`);
-    lines.push(`  classDef ${STATUS_CLASS.failed} fill:#f8514933,stroke:#f85149,stroke-width:3px`);
-    lines.push(`  classDef ${STATUS_CLASS.skipped} fill:#8b949e22,stroke:#8b949e`);
+    // Statuses set colour only, never a border width: the bold border means "default target" and nothing
+    // else. Translucent fills keep the node text readable in both light and dark themes.
+    for (const status of TARGET_STATUSES) {
+        const { cls, color, fill } = STATUS_STYLE[status];
+        lines.push(`  classDef ${cls} ${fill ? `fill:${color}33,` : ''}stroke:${color}`);
+    }
     return lines.join('\n');
 }
 
