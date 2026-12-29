@@ -1,4 +1,5 @@
 // The graph webview's page, as a pure function so it runs outside VS Code (webview tests).
+import { STATUS_STYLE, TARGET_STATUSES } from './graph';
 
 export interface GraphPageOptions {
     /** CSP nonce for the inline script and the Mermaid bundle. */
@@ -8,6 +9,11 @@ export interface GraphPageOptions {
     /** URL of `mermaid.min.js`. */
     mermaidUri: string;
 }
+
+/** One legend entry per status, from the same table that styles the nodes: coloured glyph plus its name. */
+const statusLegend = TARGET_STATUSES
+    .map(s => `<span style="color:${STATUS_STYLE[s].color}">${STATUS_STYLE[s].glyph}</span>&nbsp;${s}`)
+    .join(' &nbsp; ');
 
 export function graphHtml({ nonce, cspSource, mermaidUri }: GraphPageOptions): string {
     // style-src 'unsafe-inline' is required: Mermaid injects its own <style> elements.
@@ -28,6 +34,7 @@ export function graphHtml({ nonce, cspSource, mermaidUri }: GraphPageOptions): s
     <div id="legend">
         solid &rarr; depends on &nbsp;&bull;&nbsp; dashed &rarr; runs after &nbsp;&bull;&nbsp;
         thick &rarr; triggers &nbsp;&bull;&nbsp; bold border = default target &nbsp;&bull;&nbsp;
+        run status: ${statusLegend} &nbsp;&bull;&nbsp;
         <b>click a target to run it</b>
     </div>
     <div id="graph"></div>

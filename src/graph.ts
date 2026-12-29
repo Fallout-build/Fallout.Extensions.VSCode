@@ -8,6 +8,10 @@ export type Relation = 'dependsOn' | 'after' | 'triggeredBy' | 'triggers';
 /** Every relation, in the order the tree shows them as children. */
 export const RELATIONS: readonly Relation[] = ['dependsOn', 'after', 'triggeredBy', 'triggers'];
 
+/** Run states the framework emits in a target's `status`. */
+export const TARGET_STATUSES = ['queued', 'running', 'succeeded', 'failed', 'skipped'] as const;
+export type TargetStatus = typeof TARGET_STATUSES[number];
+
 /** A single build target, as emitted into build-graph.json. */
 export interface Target {
     name: string;
@@ -21,6 +25,12 @@ export interface Target {
     after: string[];
     triggeredBy: string[];
     triggers: string[];
+    /**
+     * Run state, rewritten on every transition. `null` for a target with no run information, absent
+     * from a plan-only snapshot or an older framework. Typed as `string` because a newer framework
+     * may add values; read it through {@link statusOf}.
+     */
+    status?: string | null;
 }
 
 /** Parsed contents of build-graph.json. */
@@ -85,6 +95,36 @@ export function loadGraph(source: GraphSource): BuildGraph {
 }
 
 /**
+ * Like {@link loadGraph}, but a file that fails to parse falls back to `previous` when there is one.
+ * The framework rewrites the file in place on every target transition, so a read can land on an
+ * empty or half-written file; the next change event reads the finished one. Throws only when there
+ * is nothing earlier to fall back to.
+ */
+export function loadGraphKeeping(source: GraphSource, previous: BuildGraph | undefined): BuildGraph {
+    try {
+        return loadGraph(source);
+    } catch (e) {
+        if (previous) {
+            return previous;
+        }
+        throw e;
+    }
+}
+
+/**
+ * How each status looks in the graph: Mermaid class, colour and a glyph. The glyph is prefixed to the node
+ * label so a status never rests on colour alone. The page legend is built from this same table, so the
+ * legend and the graph cannot drift apart.
+ */
+export const STATUS_STYLE: Record<TargetStatus, { cls: string; color: string; glyph: string; fill: boolean }> = {
+    queued: { cls: 'statusQueued', color: '#d29922', glyph: '○', fill: false },
+    running: { cls: 'statusRunning', color: '#2f81f7', glyph: '▶', fill: true },
+    succeeded: { cls: 'statusSucceeded', color: '#2ea043', glyph: '✓', fill: true },
+    failed: { cls: 'statusFailed', color: '#f85149', glyph: '✗', fill: true },
+    skipped: { cls: 'statusSkipped', color: '#8b949e', glyph: '⊘', fill: true },
+};
+
+/**
  * Builds the Mermaid flowchart definition. Same edge semantics as the --plan HTML:
  * solid = execution dependency, dashed = order dependency, thick = trigger.
  * Arrows point in execution-flow direction (prerequisite --> dependent).
@@ -92,7 +132,8 @@ export function loadGraph(source: GraphSource): BuildGraph {
 export function toMermaid(graph: BuildGraph): string {
     const lines = ['flowchart TD'];
     for (const t of graph.targets) {
-        lines.push(`  ${t.name}["${t.name}"]`);
+        const status = statusOf(t);
+        lines.push(`  ${t.name}["${status ? `${STATUS_STYLE[status].glyph} ` : ''}${t.name}"]`);
     }
     for (const t of graph.targets) {
         t.dependsOn.forEach(d => lines.push(`  ${d} --> ${t.name}`));
@@ -108,9 +149,27 @@ export function toMermaid(graph: BuildGraph): string {
     if (unlisted.length > 0) {
         lines.push(`  class ${unlisted.join(',')} unlisted`);
     }
+    // One class per status, e.g. `class A,B statusRunning`; targets with no known status get none.
+    for (const status of TARGET_STATUSES) {
+        const names = graph.targets.filter(t => statusOf(t) === status).map(t => t.name);
+        if (names.length > 0) {
+            lines.push(`  class ${names.join(',')} ${STATUS_STYLE[status].cls}`);
+        }
+    }
     lines.push('  classDef defaultTarget stroke-width:3px,font-weight:bold');
     lines.push('  classDef unlisted opacity:0.45,stroke-dasharray:3 3');
+    // Statuses set colour only, never a border width: the bold border means "default target" and nothing
+    // else. Translucent fills keep the node text readable in both light and dark themes.
+    for (const status of TARGET_STATUSES) {
+        const { cls, color, fill } = STATUS_STYLE[status];
+        lines.push(`  classDef ${cls} ${fill ? `fill:${color}33,` : ''}stroke:${color}`);
+    }
     return lines.join('\n');
+}
+
+/** The target's run state, or `undefined` when it has none or the value is not one this extension knows. */
+export function statusOf(target: Target): TargetStatus | undefined {
+    return TARGET_STATUSES.find(s => s === target.status);
 }
 
 /** Whether a target has any relation to expand in the tree. */

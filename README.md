@@ -43,6 +43,12 @@ A Mermaid diagram of the whole dependency graph, with the same edge semantics as
 
 Everything auto-refreshes as the build graph changes, so a target you add shows up as soon as the build re-runs.
 
+### Live run status
+
+While a build runs, each target in the tree shows whether it is queued, running, succeeded, failed or skipped, and the graph colours its node to match. Both update as targets start and finish.
+
+This needs a Fallout release that writes per-target status into `build-graph.json` ([Fallout#529](https://github.com/Fallout-build/Fallout/pull/529)), which is **not in 10.5.0**: it arrives with the first release after it. On 10.4 and 10.5 the views look as they always did.
+
 ## Requirements
 
 **Fallout 10.4.0 or later.** The extension reads a `build-graph.json` that the Fallout build writes into `.fallout/temp/` (or the legacy `.nuke/temp/`) on every build initialization. Emission landed in 10.4.0, so older versions produce no graph at all and the views stay empty.
