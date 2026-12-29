@@ -30,6 +30,8 @@ export interface ParameterDeclaration {
     secret: boolean;
     /** Allowed values, when the parameter is an enumeration or has a value set. */
     values?: string[];
+    /** An array parameter: several of `values` can be chosen at once. */
+    multiple?: boolean;
     declaredIn?: string;
 }
 
@@ -148,6 +150,7 @@ function parametersFromSchema(schema: any): ParameterDeclaration[] {
                 description: p.description ?? resolved.description,
                 secret: typeof p.default === 'string' && p.default.startsWith(SECRET_DEFAULT_MARKER),
                 values: Array.isArray(values) && values.length > 0 ? values : undefined,
+                multiple: resolved.type === 'array' || p.type === 'array' ? true : undefined,
             };
         })
         .sort((a, b) => a.name.localeCompare(b.name));
@@ -155,10 +158,12 @@ function parametersFromSchema(schema: any): ParameterDeclaration[] {
 
 // Fallout#499 declares parameters but sends no allowed values, so lend them from the schema or every drop-down disappears.
 function withSchemaValues(declared: ParameterDeclaration[], fromSchema: ParameterDeclaration[]): ParameterDeclaration[] {
-    const valuesByName = new Map(fromSchema.map(p => [p.name.toLowerCase(), p.values]));
+    const schemaByName = new Map(fromSchema.map(p => [p.name.toLowerCase(), p]));
     return declared.map(p => {
-        const values = p.values?.length ? undefined : valuesByName.get(p.name.toLowerCase());
-        return values ? { ...p, values } : p;
+        const schemaParameter = schemaByName.get(p.name.toLowerCase());
+        const values = p.values?.length ? undefined : schemaParameter?.values;
+        const multiple = p.multiple === undefined && schemaParameter?.multiple ? true : undefined;
+        return values || multiple ? { ...p, ...(values ? { values } : {}), ...(multiple ? { multiple } : {}) } : p;
     });
 }
 

@@ -2,7 +2,10 @@
 /** A build parameter passed to a local run as `--name value`. */
 export interface Parameter {
     name: string;
+    /** For an array parameter, the elements joined by single spaces. */
     value: string;
+    /** An array parameter: passed as `--name a b`, one argument per element, not one quoted string. */
+    multiple?: boolean;
 }
 
 /** The slice of `vscode.Memento` the store needs. */
@@ -57,11 +60,11 @@ export class RunConfigStore {
     }
 
     /** Names compare ignoring case, like the framework's argument parser. A blank value clears the parameter. */
-    async setParameter(name: string, value: string): Promise<void> {
+    async setParameter(name: string, value: string, multiple = false): Promise<void> {
         const key = name.trim().toLowerCase();
         const trimmed = value.trim();
         const params = this.getParameters().filter(p => p.name.toLowerCase() !== key);
-        if (trimmed !== '') { params.push({ name: name.trim(), value: trimmed }); }
+        if (trimmed !== '') { params.push({ name: name.trim(), value: trimmed, ...(multiple ? { multiple: true } : {}) }); }
         params.sort((a, b) => a.name.localeCompare(b.name));
         await this.context.workspaceState.update(PARAMS_KEY, params);
         this.fire();
@@ -104,7 +107,7 @@ export class RunConfigStore {
     buildArgs(): string {
         return this.getParameters()
             .filter(p => p.value.trim() !== '')
-            .map(p => `--${p.name} ${quoteArg(p.value)}`)
+            .map(p => `--${p.name} ${p.multiple ? p.value.split(/\s+/).map(quoteArg).join(' ') : quoteArg(p.value)}`)
             .join(' ');
     }
 

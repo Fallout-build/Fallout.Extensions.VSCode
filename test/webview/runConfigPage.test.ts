@@ -231,3 +231,22 @@ test('inputs carry an aria-label with the parameter name', async () => {
         assert.deepEqual(labels.sort(), ['Cfg', 'Extra', 'Msg', 'Tok']);
     } finally { await page.close(); }
 });
+
+test('an array parameter renders one checkbox per value and posts the ticked values as an array', async () => {
+    const d = decl({ parameters: [{ name: 'Targets', secret: false, multiple: true, values: ['Compile', 'Pack', 'Test'] }] });
+    const { page, posted } = await open({ declared: d, parameters: [{ name: 'Targets', value: 'compile', multiple: true } as any] });
+    try {
+        assert.equal(await page.locator('#declaredParams select').count(), 0);
+        assert.deepEqual(await page.locator('#declaredParams input[type=checkbox]').evaluateAll(els => els.map(e => (e as HTMLInputElement).checked)), [true, false, false]);
+        await page.locator('#declaredParams input[value=Pack]').check();
+        assert.deepEqual(await posted(), [{ type: 'setParameter', name: 'Targets', value: 'Compile Pack', multiple: true }]);
+    } finally { await page.close(); }
+});
+
+test('an array parameter keeps a stored value the build no longer lists, marked unsupported', async () => {
+    const d = decl({ parameters: [{ name: 'Targets', secret: false, multiple: true, values: ['Compile'] }] });
+    const { page } = await open({ declared: d, parameters: [{ name: 'Targets', value: 'Compile Gone', multiple: true } as any] });
+    try {
+        assert.deepEqual(await page.locator('#declaredParams label').allInnerTexts(), ['Compile', 'Gone (unsupported)']);
+    } finally { await page.close(); }
+});

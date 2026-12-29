@@ -30,7 +30,7 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
                     this.postState();
                     break;
                 case 'setParameter':
-                    if (message.name) { await this.store.setParameter(String(message.name), String(message.value ?? '')); }
+                    if (message.name) { await this.store.setParameter(String(message.name), String(message.value ?? ''), message.multiple === true); }
                     break;
                 case 'removeParameter':
                     await this.store.removeParameter(String(message.name));
@@ -78,6 +78,8 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
   button:hover { background: var(--vscode-button-hoverBackground); }
   button.icon { background: transparent; color: var(--vscode-foreground); padding: 3px 6px; }
   .name { flex: 0 0 40%; font-family: var(--vscode-editor-font-family); }
+  .checks { flex: 1 1 auto; display: flex; flex-direction: column; }
+  .checks label { display: flex; gap: 4px; align-items: center; }
   .hint { opacity: 0.65; font-size: 11px; margin: 2px 0 8px; }
   .secret-val { font-family: var(--vscode-editor-font-family); opacity: 0.6; }
   select { flex: 1 1 auto; min-width: 0; background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground);
@@ -121,7 +123,7 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
   const create = (tag, props = {}) => Object.assign(document.createElement(tag), props);
 
   // setParameter with a blank value clears the parameter, so the page never sends "--name ".
-  const setParameter = (name, value) => send({ type: 'setParameter', name, value });
+  const setParameter = (name, value, multiple = false) => send({ type: 'setParameter', name, value, ...(multiple ? { multiple } : {}) });
 
   /**
    * Brings a container's rows in line with the items without rebuilding the ones that are already
@@ -166,6 +168,29 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
     select.value = current;
   }
 
+  // An array parameter with a known value set: several values can be ticked.
+  const isChoiceList = d => d.multiple && d.values && d.values.length > 0;
+  const checkedValues = box => [...box.querySelectorAll('input:checked')].map(c => c.value);
+
+  // One checkbox per allowed value, plus any stored value the build no longer lists (marked unsupported).
+  function fillChecks(box, values, current) {
+    const chosen = current.split(/\\s+/).filter(v => v !== '');
+    const listed = new Set(values.map(lower));
+    const options = [...values, ...chosen.filter(v => !listed.has(lower(v)))];
+    const signature = JSON.stringify(options);
+    if (box.dataset.options !== signature) {
+      box.dataset.options = signature;
+      box.replaceChildren(...options.map(v => {
+        const label = create('label');
+        label.append(create('input', { type: 'checkbox', value: v }), values.includes(v) ? v : v + ' (unsupported)');
+        return label;
+      }));
+    }
+    for (const input of box.querySelectorAll('input')) {
+      input.checked = chosen.some(v => lower(v) === lower(input.value));
+    }
+  }
+
   const labelled = (name, props = {}) => create('span', { className: 'name', textContent: name, ...props });
 
   // The masked value and its remove button, shared by declared and free-form secret rows.
@@ -190,12 +215,17 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
   function renderDeclaredParameters(declaredParameters, stored) {
     reconcile(el('declaredParams'), declaredParameters, {
       key: d => lower(d.name),
-      signature: d => [d.name, d.description ?? '', (d.values ?? []).join(',')].join('|'),
+      signature: d => [d.name, d.description ?? '', d.multiple ?? false, JSON.stringify(d.values ?? [])].join('|'),
       build: d => {
         const row = create('div', { className: 'row' });
-        const control = d.values && d.values.length > 0 ? create('select') : create('input');
+        const control = isChoiceList(d) ? create('div', { className: 'checks' }) : d.values && d.values.length > 0 ? create('select') : create('input');
+        if (control.tagName === 'DIV') {
+          control.setAttribute('role', 'group');
+          control.addEventListener('change', () => setParameter(d.name, checkedValues(control).join(' '), true));
+        } else {
+          control.addEventListener('change', () => setParameter(d.name, control.value));
+        }
         control.setAttribute('aria-label', d.name);
-        control.addEventListener('change', () => setParameter(d.name, control.value));
         row.append(labelled(d.name, d.description ? { title: d.description } : {}), control);
         return row;
       },
@@ -205,7 +235,8 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
     for (const d of declaredParameters) {
       const control = [...el('declaredParams').children].find(r => r.dataset.key === lower(d.name)).lastElementChild;
       const current = stored.get(lower(d.name)) ?? '';
-      if (control.tagName === 'SELECT') { fillSelect(control, d.values, current); }
+      if (control.tagName === 'DIV') { fillChecks(control, d.values, current); }
+      else if (control.tagName === 'SELECT') { fillSelect(control, d.values, current); }
       else if (document.activeElement !== control) { control.value = current; }
     }
   }
@@ -220,7 +251,7 @@ export class RunConfigViewProvider implements vscode.WebviewViewProvider {
         const row = create('div', { className: 'row' });
         const value = create('input');
         value.setAttribute('aria-label', p.name);
-        value.addEventListener('change', () => setParameter(p.name, value.value));
+        value.addEventListener('change', () => setParameter(p.name, value.value, p.multiple === true));
         const remove = create('button', { className: 'icon', textContent: '✕', title: 'Remove ' + p.name });
         remove.setAttribute('aria-label', 'Remove ' + p.name);
         remove.addEventListener('click', () => send({ type: 'removeParameter', name: p.name }));

@@ -200,3 +200,17 @@ test('setSecret: drops a plain parameter of the same name, which would otherwise
     assert.deepEqual(store.getParameters(), [{ name: 'Configuration', value: 'Release' }]);
     assert.equal(store.buildArgs(), '--Configuration Release');
 });
+
+test('buildArgs: an array parameter is passed as separate arguments, not one quoted string', async () => {
+    const store = new RunConfigStore(fakeContext().context);
+    await store.setParameter('Targets', 'Compile Pack', true);
+    await store.setParameter('Message', 'Compile Pack');
+    assert.equal(store.buildArgs(), '--Message "Compile Pack" --Targets Compile Pack');
+});
+
+test('setParameter: the array flag is stored only when set', async () => {
+    const store = new RunConfigStore(fakeContext().context);
+    await store.setParameter('A', 'x');
+    await store.setParameter('B', 'x y', true);
+    assert.deepEqual(store.getParameters(), [{ name: 'A', value: 'x' }, { name: 'B', value: 'x y', multiple: true }]);
+});

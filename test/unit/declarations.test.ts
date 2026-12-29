@@ -173,3 +173,15 @@ test('loadDeclarations: values the graph does send are not overridden by the sch
     const graph = emptyGraph({ parameters: [{ name: 'Configuration', secret: false, values: ['Only'] }] });
     assert.deepEqual(loadDeclarations(root, graph).parameters[0].values, ['Only']);
 });
+
+test('loadDeclarations: an array parameter is marked multiple, a scalar is not', () => {
+    const { parameters } = loadDeclarations(workspaceWith(schema));
+    assert.equal(parameters.find(p => p.name === 'Targets')?.multiple, true);
+    assert.equal(parameters.find(p => p.name === 'Configuration')?.multiple, undefined);
+});
+
+test('loadDeclarations: graph parameters borrow multiple from the schema too', () => {
+    const graph = emptyGraph({ parameters: [{ name: 'targets', secret: false }] });
+    const [parameter] = loadDeclarations(workspaceWith(schema), graph).parameters;
+    assert.deepEqual([parameter.multiple, parameter.values], [true, ['Debug', 'Release']]);
+});
