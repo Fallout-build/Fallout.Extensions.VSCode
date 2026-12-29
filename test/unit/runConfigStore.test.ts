@@ -111,3 +111,92 @@ test('onDidChange: fires on every mutation, stops after dispose', async () => {
     await store.setParameter('b', '2');
     assert.equal(fired, 4);
 });
+
+test('setParameter: empty value clears an existing parameter', async () => {
+    const store = new RunConfigStore(fakeContext().context);
+    await store.setParameter('Configuration', 'Release');
+    await store.setParameter('Configuration', '');
+    assert.deepEqual(store.getParameters(), []);
+    assert.equal(store.buildArgs(), '');
+});
+
+test('setParameter: whitespace-only value clears, and a blank never stores a new row', async () => {
+    const store = new RunConfigStore(fakeContext().context);
+    await store.setParameter('A', 'x');
+    await store.setParameter('A', '   ');
+    await store.setParameter('B', '');
+    assert.deepEqual(store.getParameters(), []);
+});
+
+test('setParameter: names match ignoring case, last write wins', async () => {
+    const store = new RunConfigStore(fakeContext().context);
+    await store.setParameter('configuration', 'Debug');
+    await store.setParameter('Configuration', 'Release');
+    assert.equal(store.getParameters().length, 1);
+    assert.equal(store.getParameters()[0].value, 'Release');
+});
+
+test('removeParameter: matches ignoring case', async () => {
+    const store = new RunConfigStore(fakeContext().context);
+    await store.setParameter('Configuration', 'Debug');
+    await store.removeParameter('CONFIGURATION');
+    assert.deepEqual(store.getParameters(), []);
+});
+
+test('setParameter: surrounding whitespace in value is trimmed', async () => {
+    const store = new RunConfigStore(fakeContext().context);
+    await store.setParameter('A', '  v  ');
+    assert.equal(store.buildArgs(), '--A v');
+});
+
+test('buildArgs: a blank value already in workspace state (older extension) is never emitted as "--name "', () => {
+    const { context, state } = fakeContext();
+    state.set('fallout.parameters', [{ name: 'A', value: '' }, { name: 'B', value: '  ' }, { name: 'C', value: 'x' }]);
+    assert.equal(new RunConfigStore(context).buildArgs(), '--C x');
+});
+
+test('verbosity is passed as --verbosity <level>', async () => {
+    const store = new RunConfigStore(fakeContext().context);
+    await store.setParameter('verbosity', 'Information');
+    assert.equal(store.buildArgs(), '--verbosity Information');
+});
+
+test('onDidChange fires when a blank value clears a parameter', async () => {
+    const store = new RunConfigStore(fakeContext().context);
+    let n = 0; store.onDidChange(() => { n++; });
+    await store.setParameter('A', 'x');
+    await store.setParameter('A', '');
+    assert.equal(n, 2);
+});
+
+test('secrets: a stored secret reaches the environment under its exact declared name, never args', async () => {
+    const store = new RunConfigStore(fakeContext().context);
+    await store.setSecret('NuGetApiKey', 'k');
+    assert.deepEqual(await store.buildEnv(), { NuGetApiKey: 'k' });
+    assert.equal(store.buildArgs(), '');
+});
+
+test('buildEnv: a plain parameter never reaches the environment', async () => {
+    const store = new RunConfigStore(fakeContext().context);
+    await store.setParameter('NuGetApiKey', 'plain');
+    assert.deepEqual(await store.buildEnv(), {});
+});
+
+test('setSecret: names match ignoring case, so the stored secret is replaced rather than shadowed', async () => {
+    const { context, secrets } = fakeContext();
+    const store = new RunConfigStore(context);
+    await store.setSecret('NuGetApiKey', 'old');
+    await store.setSecret('nugetapikey', 'new');
+    assert.deepEqual(store.getSecretNames(), ['NuGetApiKey']);
+    assert.deepEqual(await store.buildEnv(), { NuGetApiKey: 'new' });
+    assert.equal(secrets.size, 1);
+});
+
+test('setSecret: drops a plain parameter of the same name, which would otherwise win over the environment variable', async () => {
+    const store = new RunConfigStore(fakeContext().context);
+    await store.setParameter('nugetapikey', 'plain');
+    await store.setParameter('Configuration', 'Release');
+    await store.setSecret('NuGetApiKey', 'secret');
+    assert.deepEqual(store.getParameters(), [{ name: 'Configuration', value: 'Release' }]);
+    assert.equal(store.buildArgs(), '--Configuration Release');
+});

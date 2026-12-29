@@ -153,10 +153,19 @@ export function activate(context: vscode.ExtensionContext): void {
         runInTerminal(root, edited, await runConfig.buildEnv());
     };
 
-    const runConfigView = new RunConfigViewProvider(
-        runConfig,
-        context.subscriptions,
-        () => loadDeclarations(workspaceRoot(), provider.graph));
+    // Read the graph fresh: the tree provider's copy is stale or unset until the tree has loaded.
+    const currentDeclarations = () => {
+        const source = findGraphFile();
+        let graph: BuildGraph | undefined;
+        try {
+            graph = source ? loadGraph(source) : undefined;
+        } catch {
+            // transient: the build may be mid-write; the next watcher event re-reads it
+        }
+        return loadDeclarations(source?.root ?? workspaceRoot(), graph);
+    };
+
+    const runConfigView = new RunConfigViewProvider(runConfig, context.subscriptions, currentDeclarations);
 
     const refreshAll = () => {
         provider.refresh();

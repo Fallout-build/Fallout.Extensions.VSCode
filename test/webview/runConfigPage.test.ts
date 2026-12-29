@@ -4,7 +4,6 @@ import { Browser, Page, chromium } from 'playwright-core';
 import { RunConfigStore, RunConfigViewProvider } from '../../src/runConfig';
 import { BuildDeclarations } from '../../src/graph';
 
-// Derived from PR #35 (declared rows, drop-downs, "not set", blank clears, verbosity, secrets never rendered).
 // The page HTML is obtained by resolving the real provider against a fake webview; `vscode` is only a type import.
 const ORIGIN = 'http://webview.test';
 let browser: Browser;
@@ -29,6 +28,11 @@ function pageHtml(): string {
     return html;
 }
 
+// Dispatches the message event directly: the page's listener runs synchronously, so nothing needs to wait.
+function sendState(page: Page, state: { parameters?: { name: string; value: string }[]; secretNames?: string[]; declared?: BuildDeclarations }) {
+    return page.evaluate(s => window.dispatchEvent(new MessageEvent('message', { data: { type: 'state', parameters: [], secretNames: [], declared: { parameters: [], verbosityLevels: [] }, ...s } })), state as any);
+}
+
 async function open(state: { parameters?: { name: string; value: string }[]; secretNames?: string[]; declared?: BuildDeclarations }) {
     const page: Page = await browser.newPage();
     const errors: string[] = [];
@@ -40,9 +44,8 @@ async function open(state: { parameters?: { name: string; value: string }[]; sec
     const html = pageHtml();
     await page.route(`${ORIGIN}/**`, r => r.fulfill({ body: html, contentType: 'text/html' }));
     await page.goto(`${ORIGIN}/`);
-    await page.evaluate(s => window.postMessage({ type: 'state', parameters: [], secretNames: [], declared: { parameters: [], verbosityLevels: [] }, ...s }, '*'), state as any);
-    await page.waitForTimeout(50);
-    return { page, errors, posted: () => page.evaluate(() => (window as any).__posted.slice(1)) as Promise<any[]> };
+    await sendState(page, state);
+    return { page, errors, sendState: (s: Parameters<typeof sendState>[1]) => sendState(page, s), posted: () => page.evaluate(() => (window as any).__posted.slice(1)) as Promise<any[]> };
 }
 
 const decl = (over: Partial<BuildDeclarations> = {}): BuildDeclarations => ({ parameters: [], verbosityLevels: [], ...over });
@@ -63,20 +66,20 @@ test('enum-valued parameter renders a drop-down with a default option and its va
     } finally { await page.close(); }
 });
 
-test('choosing the default option on a drop-down posts removeParameter, never an empty --name', async () => {
+test('choosing the default option on a drop-down posts a blank value, which the store treats as clear', async () => {
     const { page, posted } = await open({ parameters: [{ name: 'Configuration', value: 'Release' }], declared: decl({ parameters: [{ name: 'Configuration', secret: false, values: ['Debug', 'Release'] }] }) });
     try {
         await page.locator('#declaredParams select').selectOption('');
-        assert.deepEqual(await posted(), [{ type: 'removeParameter', name: 'Configuration' }]);
+        assert.deepEqual(await posted(), [{ type: 'setParameter', name: 'Configuration', value: '' }]);
     } finally { await page.close(); }
 });
 
-test('clearing a free-text declared parameter posts removeParameter', async () => {
+test('clearing a free-text declared parameter posts a blank value, which the store treats as clear', async () => {
     const { page, posted } = await open({ parameters: [{ name: 'Msg', value: 'hi' }], declared: decl({ parameters: [{ name: 'Msg', secret: false }] }) });
     try {
         await page.locator('#declaredParams input').fill('   ');
         await page.locator('#declaredParams input').dispatchEvent('change');
-        assert.deepEqual(await posted(), [{ type: 'removeParameter', name: 'Msg' }]);
+        assert.deepEqual(await posted(), [{ type: 'setParameter', name: 'Msg', value: '   ' }]);
     } finally { await page.close(); }
 });
 
@@ -180,5 +183,51 @@ test('a stored secret matches its declaration ignoring case, and removal targets
         assert.equal(await page.locator('#secrets .row').count(), 0, 'no duplicate free-form row');
         await page.locator('#declaredSecrets button.icon').click();
         assert.deepEqual((await posted()).at(-1), { type: 'removeSecret', name: 'nugetapikey' });
+    } finally { await page.close(); }
+});
+
+test('a new state message keeps a secret typed but not yet set, and focus', async () => {
+    const d = decl({ parameters: [{ name: 'Tok', secret: true }, { name: 'Msg', secret: false }] });
+    const { page, sendState } = await open({ declared: d });
+    try {
+        const secret = page.locator('#declaredSecrets input');
+        await secret.fill('typed-not-set');
+        await secret.focus();
+        await sendState({ declared: d, parameters: [{ name: 'Msg', value: 'hi' }] });
+        assert.equal(await secret.inputValue(), 'typed-not-set');
+        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Tok');
+        assert.equal(await page.locator('#declaredParams input').inputValue(), 'hi');
+    } finally { await page.close(); }
+});
+
+test('a new state message does not overwrite a declared parameter while the user is typing in it', async () => {
+    const d = decl({ parameters: [{ name: 'Msg', secret: false }] });
+    const { page, sendState } = await open({ declared: d });
+    try {
+        const input = page.locator('#declaredParams input');
+        await input.fill('half-typed');
+        await input.focus();
+        await sendState({ declared: d, parameters: [{ name: 'Msg', value: 'stored' }] });
+        assert.equal(await input.inputValue(), 'half-typed');
+    } finally { await page.close(); }
+});
+
+test('rows are reused across state messages and removed when their parameter goes', async () => {
+    const d = decl({ parameters: [] });
+    const { page, sendState } = await open({ declared: d, parameters: [{ name: 'A', value: '1' }, { name: 'B', value: '2' }] });
+    try {
+        await page.locator('#params .row').first().evaluate(row => { (row as any).marker = 'kept'; });
+        await sendState({ declared: d, parameters: [{ name: 'A', value: '1' }] });
+        assert.equal(await page.locator('#params .row').count(), 1);
+        assert.equal(await page.locator('#params .row').first().evaluate(row => (row as any).marker), 'kept');
+    } finally { await page.close(); }
+});
+
+test('inputs carry an aria-label with the parameter name', async () => {
+    const d = decl({ parameters: [{ name: 'Msg', secret: false }, { name: 'Cfg', secret: false, values: ['A'] }, { name: 'Tok', secret: true }] });
+    const { page } = await open({ declared: d, parameters: [{ name: 'Extra', value: 'x' }] });
+    try {
+        const labels = await page.locator('#declaredParams [aria-label], #params input[aria-label], #declaredSecrets input[aria-label]').evaluateAll(els => els.map(e => e.getAttribute('aria-label')));
+        assert.deepEqual(labels.sort(), ['Cfg', 'Extra', 'Msg', 'Tok']);
     } finally { await page.close(); }
 });

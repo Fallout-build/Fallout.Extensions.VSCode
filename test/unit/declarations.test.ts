@@ -93,3 +93,83 @@ test('loadDeclarations: an empty parameters[] in the graph falls back to the sch
     const { parameters } = loadDeclarations(workspaceWith(schema), emptyGraph({ parameters: [] }));
     assert.equal(parameters.length, 4);
 });
+
+const ws = (raw: string): string => workspaceWith(undefined, '.fallout', raw);
+const props = (properties: unknown, definitions: unknown = {}) => JSON.stringify({ definitions, allOf: [{ properties }] });
+
+test('verbosity: 10.5 schema offers Information; older schema does not', () => {
+    const v = (levels: string[]) => JSON.stringify({ definitions: { Verbosity: { enum: levels } }, allOf: [{ properties: {} }] });
+    assert.ok(loadDeclarations(ws(v(['Verbose', 'Normal', 'Information', 'Minimal', 'Quiet']))).verbosityLevels.includes('Information'));
+    assert.ok(!loadDeclarations(ws(v(['Verbose', 'Normal', 'Minimal', 'Quiet']))).verbosityLevels.includes('Information'));
+});
+
+test('verbosity: schema without a Verbosity definition yields no levels (unknown, not a hard-coded list)', () => {
+    assert.deepEqual(loadDeclarations(ws(props({ A: { type: 'string' } }))).verbosityLevels, []);
+});
+
+test('verbosity: levels still load when the graph supplies parameters and no schema parameters exist', () => {
+    const root = ws(JSON.stringify({ definitions: { Verbosity: { enum: ['Quiet'] } } }));
+    assert.deepEqual(loadDeclarations(root, { version: SUPPORTED_SCHEMA_VERSION, targets: [], parameters: [{ name: 'X', secret: false }] }).verbosityLevels, ['Quiet']);
+});
+
+// Odd shapes must degrade to "unknown", never throw.
+for (const [label, raw] of [
+    ['JSON null', 'null'],
+    ['JSON array', '[]'],
+    ['JSON string', '"x"'],
+    ['empty file', ''],
+    ['allOf is not an array', '{"allOf":{}}'],
+    ['properties is null', '{"allOf":[{"properties":null}]}'],
+    ['a property value is null', props({ A: null })],
+    ['a $ref to a missing definition', props({ A: { $ref: '#/definitions/Nope' } })],
+    ['an external $ref', props({ A: { $ref: 'other.json#/x' } })],
+    ['enum is empty', props({ A: { enum: [] } })],
+    ['Verbosity enum is not an array', JSON.stringify({ definitions: { Verbosity: { enum: 'Quiet' } } })],
+] as const) {
+    test(`loadDeclarations: ${label} does not throw and yields arrays`, () => {
+        const d = loadDeclarations(ws(raw));
+        assert.ok(Array.isArray(d.parameters), 'parameters is an array');
+        assert.ok(Array.isArray(d.verbosityLevels), 'verbosityLevels is an array');
+    });
+}
+
+test('loadDeclarations: secret marker is matched only on string defaults', () => {
+    const p = loadDeclarations(ws(props({ A: { default: 5 }, B: { default: ['Secrets must be entered via x'] }, C: { default: 'plain' } }))).parameters;
+    assert.deepEqual(p.map(x => x.secret), [false, false, false]);
+});
+
+test('loadDeclarations: a parameter is not a secret merely because its description mentions secrets', () => {
+    const p = loadDeclarations(ws(props({ A: { description: 'Secrets must be entered via nothing' } }))).parameters;
+    assert.equal(p[0].secret, false);
+});
+
+test('loadDeclarations: graph parameters carry a secret flag through untouched', () => {
+    const decl = [{ name: 'Tok', secret: true }, { name: 'Cfg', secret: false, values: ['A'] }];
+    const root = ws(props({ Other: {} }));
+    assert.deepEqual(loadDeclarations(root, { version: SUPPORTED_SCHEMA_VERSION, targets: [], parameters: decl }).parameters, decl);
+});
+
+test('loadDeclarations: graph without parameters[] falls back to the schema', () => {
+    const root = ws(props({ Other: {} }));
+    assert.deepEqual(loadDeclarations(root, { version: SUPPORTED_SCHEMA_VERSION, targets: [] }).parameters.map(p => p.name), ['Other']);
+});
+
+test('loadDeclarations: .fallout schema wins over legacy .nuke when both exist', () => {
+    const root = ws(props({ New: {} }));
+    fs.mkdirSync(path.join(root, '.nuke'));
+    fs.writeFileSync(path.join(root, '.nuke', 'build.schema.json'), props({ Old: {} }));
+    assert.deepEqual(loadDeclarations(root).parameters.map(p => p.name), ['New']);
+});
+
+test('loadDeclarations: graph parameters without values borrow them from the schema, matching names ignoring case', () => {
+    const root = ws(props({ configuration: { enum: ['Debug', 'Release'] } }));
+    const graph = emptyGraph({ parameters: [{ name: 'Configuration', secret: false }, { name: 'Other', secret: false }] });
+    const { parameters } = loadDeclarations(root, graph);
+    assert.deepEqual(parameters.map(p => p.values), [['Debug', 'Release'], undefined]);
+});
+
+test('loadDeclarations: values the graph does send are not overridden by the schema', () => {
+    const root = ws(props({ Configuration: { enum: ['Debug', 'Release'] } }));
+    const graph = emptyGraph({ parameters: [{ name: 'Configuration', secret: false, values: ['Only'] }] });
+    assert.deepEqual(loadDeclarations(root, graph).parameters[0].values, ['Only']);
+});

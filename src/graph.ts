@@ -24,7 +24,7 @@ export interface Target {
 }
 
 /** A declared build parameter: `parameters[]` in build-graph.json (Fallout#499) or a property of build.schema.json. */
-export interface ParameterDecl {
+export interface ParameterDeclaration {
     name: string;
     description?: string;
     secret: boolean;
@@ -35,7 +35,7 @@ export interface ParameterDecl {
 
 /** What the build declares, for the Run Configuration view. */
 export interface BuildDeclarations {
-    parameters: ParameterDecl[];
+    parameters: ParameterDeclaration[];
     /** Verbosity levels the running Fallout version supports; empty when unknown. */
     verbosityLevels: string[];
 }
@@ -46,7 +46,7 @@ export interface BuildGraph {
     falloutVersion?: string;
     targets: Target[];
     /** Additive, once the framework emits it (Fallout#499). */
-    parameters?: ParameterDecl[];
+    parameters?: ParameterDeclaration[];
 }
 
 /** Where the graph was found: the workspace root plus the absolute file path. */
@@ -111,9 +111,11 @@ const SECRET_DEFAULT_MARKER = 'Secrets must be entered via';
  */
 export function loadDeclarations(root: string | undefined, graph?: BuildGraph): BuildDeclarations {
     const schema = readSchema(root);
+    const fromSchema = parametersFromSchema(schema);
+    // An empty list counts as absent: it must not hide what the schema declares.
+    const fromGraph = graph?.parameters?.length ? graph.parameters : undefined;
     return {
-        // An empty list counts as absent: it must not hide what the schema declares.
-        parameters: graph?.parameters?.length ? graph.parameters : parametersFromSchema(schema),
+        parameters: fromGraph ? withSchemaValues(fromGraph, fromSchema) : fromSchema,
         verbosityLevels: stringList(schema?.definitions?.Verbosity?.enum),
     };
 }
@@ -134,10 +136,10 @@ function readSchema(root: string | undefined): any {
 
 // Shape: { definitions, allOf: [ <consumer parameters>, { $ref: FalloutBuild } ] }. Only the first
 // part holds declared parameters; the framework's own (Target, Skip, Verbosity, ...) are not run inputs.
-function parametersFromSchema(schema: any): ParameterDecl[] {
+function parametersFromSchema(schema: any): ParameterDeclaration[] {
     const properties: Record<string, any> = schema?.allOf?.[0]?.properties ?? {};
     return Object.entries(properties)
-        .map(([name, p]): ParameterDecl => {
+        .map(([name, p]): ParameterDeclaration => {
             p = p ?? {}; // a null property must degrade to "unknown", not throw
             const resolved = resolveRef(schema, p);
             const values = resolved.enum ?? resolved.items?.enum ?? resolveRef(schema, resolved.items).enum;
@@ -149,6 +151,15 @@ function parametersFromSchema(schema: any): ParameterDecl[] {
             };
         })
         .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// Fallout#499 declares parameters but sends no allowed values, so lend them from the schema or every drop-down disappears.
+function withSchemaValues(declared: ParameterDeclaration[], fromSchema: ParameterDeclaration[]): ParameterDeclaration[] {
+    const valuesByName = new Map(fromSchema.map(p => [p.name.toLowerCase(), p.values]));
+    return declared.map(p => {
+        const values = p.values?.length ? undefined : valuesByName.get(p.name.toLowerCase());
+        return values ? { ...p, values } : p;
+    });
 }
 
 function stringList(value: unknown): string[] {

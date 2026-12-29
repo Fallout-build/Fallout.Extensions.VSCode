@@ -77,11 +77,20 @@ export class RunConfigStore {
         return this.context.workspaceState.get<string[]>(SECRET_NAMES_KEY, []);
     }
 
+    /**
+     * Names compare ignoring case, so setting `nugetapikey` replaces a stored `NuGetApiKey` instead of
+     * leaving the old value in use. A plain parameter of the same name is dropped: `--name` on the
+     * command line would win over the environment variable and expose the value in plaintext.
+     */
     async setSecret(name: string, value: string): Promise<void> {
-        await this.context.secrets.store(SECRET_PREFIX + name, value);
-        if (!this.getSecretNames().includes(name)) {
-            await this.context.workspaceState.update(SECRET_NAMES_KEY, [...this.getSecretNames(), name].sort());
+        const key = name.toLowerCase();
+        const names = this.getSecretNames();
+        const stored = names.find(n => n.toLowerCase() === key) ?? name;
+        await this.context.secrets.store(SECRET_PREFIX + stored, value);
+        if (!names.includes(stored)) {
+            await this.context.workspaceState.update(SECRET_NAMES_KEY, [...names, stored].sort());
         }
+        await this.context.workspaceState.update(PARAMS_KEY, this.getParameters().filter(p => p.name.toLowerCase() !== key));
         this.fire();
     }
 
